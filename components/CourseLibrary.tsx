@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Module, Lesson, COURSE_CONTENT } from '../data/courseData';
 import { PlayCircle, Lock, MonitorPlay, ChevronRight, ChevronDown, CheckCircle2, Sparkles, Settings, ArrowLeft } from 'lucide-react';
+import { getUserVideos, VideoTranslation } from '../services/databaseService';
 
 interface CourseLibraryProps {
   onSelectLesson: (lesson: Lesson) => void;
@@ -11,8 +12,16 @@ interface CourseLibraryProps {
 const CourseLibrary: React.FC<CourseLibraryProps> = ({ onSelectLesson, onBack, onOpenSettings }) => {
   const [expandedModules, setExpandedModules] = useState<Record<string, boolean>>({ "m1": true });
   const [cachedFiles, setCachedFiles] = useState<Set<string>>(new Set());
+  const [userVideos, setUserVideos] = useState<VideoTranslation[]>([]);
+  const [userId, setUserId] = useState<string>('anon');
 
   useEffect(() => {
+      try {
+          const raw = localStorage.getItem('user_profile');
+          const u = raw ? JSON.parse(raw) : null;
+          setUserId(u?.sub || u?.id || 'anon');
+      } catch {}
+
       // Load cached files to show status
       const loadCache = async () => {
           try {
@@ -25,18 +34,121 @@ const CourseLibrary: React.FC<CourseLibraryProps> = ({ onSelectLesson, onBack, o
               console.error("Failed to load cache index", e);
           }
       };
+      
+      // Load user videos from database
+      const loadUserVideos = async () => {
+          try {
+              const videos = await getUserVideos();
+              setUserVideos(videos);
+              // Also add to cached files set for UI display
+              const videoFilenames = videos.map(v => v.fileName);
+              setCachedFiles(prev => new Set([...prev, ...videoFilenames]));
+          } catch (e) {
+              console.error("Failed to load user videos", e);
+          }
+      };
+      
       loadCache();
+      loadUserVideos();
   }, []);
 
   const toggleModule = (modId: string) => {
     setExpandedModules(prev => ({ ...prev, [modId]: !prev[modId] }));
   };
 
-  const isLessonCached = (videoUrl: string) => {
+  const getUrlFilename = (videoUrl?: string): string | null => {
+      if (!videoUrl) return null;
       try {
           const filename = decodeURIComponent(videoUrl.split('/').pop() || "");
-          return cachedFiles.has(filename);
-      } catch { return false; }
+          return filename || null;
+      } catch {
+          return null;
+      }
+  };
+
+  const isReasonableDurationLabel = (s: string): boolean => {
+      // Accept "MM:SS", "H:MM:SS", "HH:MM:SS", "50 min"
+      return /^\d{1,2}:\d{2}(:\d{2})?$/.test(s.trim()) || /^\d+\s*min$/i.test(s.trim());
+  };
+
+  const parseTimeToSeconds = (timeStr: string): number => {
+      const parts = timeStr.split(':').map((p) => Number(p));
+      if (parts.some((n) => Number.isNaN(n))) return 0;
+      if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+      if (parts.length === 2) return parts[0] * 60 + parts[1];
+      return 0;
+  };
+
+  const formatDuration = (seconds: number): string => {
+      const s = Math.max(0, Math.floor(seconds));
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const sec = s % 60;
+      if (h > 0) return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${sec.toString().padStart(2, '0')}`;
+      return `${m.toString().padStart(2, '0')}:${sec.toString().padStart(2, '0')}`;
+  };
+
+  const findVideoForLesson = (lesson: Lesson): VideoTranslation | null => {
+      const byTitle = userVideos.find(v => v.title === lesson.title);
+      if (byTitle) return byTitle;
+      const filename = getUrlFilename(lesson.videoUrl);
+      if (filename) {
+          const byFile = userVideos.find(v => v.fileName === filename);
+          if (byFile) return byFile;
+      }
+      return null;
+  };
+
+  const isLessonCached = (lesson: Lesson) => {
+      // If courseData already contains translation data, treat as ready
+      if (lesson.data) return true;
+      // If a DB video exists for this lesson, treat as ready
+      if (findVideoForLesson(lesson)) return true;
+      // Fallback: IndexedDB filename check
+      const filename = getUrlFilename(lesson.videoUrl);
+      return filename ? cachedFiles.has(filename) : false;
+  };
+
+  const getDurationForLesson = (lesson: Lesson): string | null => {
+      // Prefer DB duration (more reliable than manual strings)
+      const v = findVideoForLesson(lesson);
+      if (v?.durationLabel) return v.durationLabel;
+
+      // Fallback: derive from embedded translation data (last subtitle endTime)
+      if (lesson.data?.subtitles?.length) {
+          const last = lesson.data.subtitles[lesson.data.subtitles.length - 1];
+          const end = parseTimeToSeconds(last.endTime);
+          if (end > 0) return formatDuration(end);
+      }
+
+      // Finally: use courseData duration only if it looks like a duration
+      if (lesson.duration && isReasonableDurationLabel(lesson.duration)) return lesson.duration;
+
+      return null;
+  };
+
+  const getProgressForLesson = (lesson: Lesson): number | null => {
+      // Prefer DB progress if the lesson matches a stored video
+      const byTitle = userVideos.find(v => v.title === lesson.title);
+      if (typeof byTitle?.progressSeconds === 'number') return byTitle.progressSeconds;
+
+      if (lesson.videoUrl) {
+          try {
+              const filename = decodeURIComponent(lesson.videoUrl.split('/').pop() || "");
+              const byFile = userVideos.find(v => v.fileName === filename);
+              if (typeof byFile?.progressSeconds === 'number') return byFile.progressSeconds;
+          } catch {}
+      }
+
+      // Fallback local progress (works even if DB row not found)
+      try {
+          const key = `watch_progress:${userId}:${lesson.title}`;
+          const raw = localStorage.getItem(key);
+          if (!raw) return null;
+          const parsed = JSON.parse(raw);
+          if (typeof parsed?.seconds === 'number') return parsed.seconds;
+      } catch {}
+      return null;
   };
 
   return (
@@ -78,7 +190,9 @@ const CourseLibrary: React.FC<CourseLibraryProps> = ({ onSelectLesson, onBack, o
                         {expandedModules[module.id] && (
                             <div className="border-t border-white/5">
                                 {module.lessons.map((lesson, idx) => {
-                                    const isCached = isLessonCached(lesson.videoUrl || "");
+                                    const isCached = isLessonCached(lesson);
+                                    const durationLabel = getDurationForLesson(lesson);
+                                    const progressSeconds = getProgressForLesson(lesson);
                                     
                                     return (
                                     <div 
@@ -101,11 +215,16 @@ const CourseLibrary: React.FC<CourseLibraryProps> = ({ onSelectLesson, onBack, o
                                                 )}
                                             </div>
                                             <p className="text-xs text-gray-500 mt-1 line-clamp-1">{lesson.description}</p>
+                                            {progressSeconds && progressSeconds > 1 && (
+                                                <p className="text-[10px] text-indigo-300 font-mono mt-1">
+                                                    Continue at {Math.floor(progressSeconds / 60)}:{Math.floor(progressSeconds % 60).toString().padStart(2, '0')}
+                                                </p>
+                                            )}
                                         </div>
-                                        {lesson.duration && (
+                                        {durationLabel && (
                                             <div className="flex items-center gap-2 text-xs text-gray-500 font-mono bg-black/20 px-3 py-1 rounded-full">
                                                 <PlayCircle className="w-3 h-3" />
-                                                {lesson.duration}
+                                                {durationLabel}
                                             </div>
                                         )}
                                     </div>

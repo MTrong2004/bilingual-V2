@@ -452,13 +452,11 @@ const ZBRUSH_MODULES: Module[] = [
         id: "l1-2",
         title: "2. Basics",
         videoUrl: getLink(null, "2. Основы.mp4"),
-        duration: "Main Basics",
       },
       {
         id: "l1-3",
         title: "3. ZBrush Interface & Basics",
         videoUrl: getLink(null, "3. Интерфейс Zbrush и основы.mp4"),
-        duration: "Interface",
       }
     ]
   },

@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Course, COURSES } from '../data/courseData';
 import { PlayCircle, Upload, BookOpen, Clock, Zap, Settings, Download, X, ArrowLeft, RotateCcw, Eye, EyeOff } from 'lucide-react';
 import { getAllCacheEntries, importCacheEntries } from '../services/cacheService';
+import { getUserVideos, getUserStats, VideoTranslation } from '../services/databaseService';
 import SettingsModal from './SettingsModal';
 
 interface MainMenuProps {
@@ -13,6 +14,33 @@ interface MainMenuProps {
 }
 
 const MainMenu: React.FC<MainMenuProps> = ({ onSelectCourse, onOpenUpload, onBack, onOpenSettings, user }) => {
+  const [userVideos, setUserVideos] = useState<VideoTranslation[]>([]);
+  const [userStats, setUserStats] = useState<{totalVideos: number, totalSubtitles: number, totalNotes: number, totalFlashcards: number} | null>(null);
+  const userId = user?.sub || user?.id;
+
+  useEffect(() => {
+    const loadUserData = async () => {
+      const videos = await getUserVideos();
+      setUserVideos(videos);
+      
+      const stats = await getUserStats();
+      if (stats) setUserStats(stats);
+    };
+    
+    if (user) {
+      loadUserData();
+    }
+  }, [user]);
+
+  const formatTime = (seconds: number): string => {
+    const s = Math.max(0, Math.floor(seconds));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const sec = s % 60;
+    if (h > 0) return `${h}:${m.toString().padStart(2, '0')}:${sec.toString().padStart(2, '0')}`;
+    return `${m}:${sec.toString().padStart(2, '0')}`;
+  };
+
   return (
     <div className="min-h-screen bg-[#050505] text-white p-8 font-sans selection:bg-indigo-500/30 relative">
 
@@ -149,6 +177,80 @@ const MainMenu: React.FC<MainMenuProps> = ({ onSelectCourse, onOpenUpload, onBac
                             Upload a standalone video or paste a URL for instant analysis.
                         </p>
                     </button>
+
+                    {/* User Stats */}
+                    {userStats && (
+                        <div className="bg-gradient-to-b from-indigo-900/20 to-transparent p-6 rounded-2xl border border-indigo-500/20">
+                            <h3 className="font-bold text-indigo-300 text-sm mb-4">Your Progress</h3>
+                            <div className="space-y-3 text-xs">
+                                <div className="flex justify-between">
+                                    <span className="text-indigo-200/60">Videos Translated</span>
+                                    <span className="text-indigo-300 font-bold">{userStats.totalVideos}</span>
+                                </div>
+                                <div className="flex justify-between">
+                                    <span className="text-indigo-200/60">Subtitles</span>
+                                    <span className="text-indigo-300 font-bold">{userStats.totalSubtitles}</span>
+                                </div>
+                                <div className="flex justify-between">
+                                    <span className="text-indigo-200/60">Notes</span>
+                                    <span className="text-indigo-300 font-bold">{userStats.totalNotes}</span>
+                                </div>
+                                <div className="flex justify-between">
+                                    <span className="text-indigo-200/60">Flashcards</span>
+                                    <span className="text-indigo-300 font-bold">{userStats.totalFlashcards}</span>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Recent Videos */}
+                    {userVideos.length > 0 && (
+                        <div className="bg-[#111] border border-white/10 p-6 rounded-2xl">
+                            <h3 className="font-bold text-gray-200 mb-4 text-sm">Recent Videos</h3>
+                            <div className="space-y-2 max-h-48 overflow-y-auto custom-scrollbar">
+                                {userVideos.slice(0, 5).map((video) => (
+                                    <div key={video.id} className="p-2 bg-white/5 rounded-lg hover:bg-white/10 transition-colors cursor-pointer">
+                                        <div className="flex items-center justify-between gap-2">
+                                            <p className="text-xs text-gray-300 truncate" title={video.title}>
+                                                {video.title}
+                                            </p>
+                                            {video.durationLabel && (
+                                                <span className="text-[10px] text-gray-400 font-mono bg-white/10 px-2 py-0.5 rounded-full flex items-center gap-1">
+                                                    <PlayCircle className="w-3 h-3" />
+                                                    {video.durationLabel}
+                                                </span>
+                                            )}
+                                        </div>
+                                        <div className="flex items-center justify-between mt-1 gap-2">
+                                            <p className="text-[10px] text-gray-500">
+                                                {new Date(video.createdAt).toLocaleDateString()}
+                                            </p>
+                                            {(() => {
+                                                const localKey = `watch_progress:${userId || 'anon'}:${video.title}`;
+                                                let localSeconds: number | null = null;
+                                                try {
+                                                    const raw = localStorage.getItem(localKey);
+                                                    if (raw) {
+                                                        const parsed = JSON.parse(raw);
+                                                        if (typeof parsed?.seconds === 'number') localSeconds = parsed.seconds;
+                                                    }
+                                                } catch {}
+                                                const seconds = typeof video.progressSeconds === 'number' ? video.progressSeconds : localSeconds;
+                                                if (typeof seconds === 'number' && seconds > 1) {
+                                                    return (
+                                                        <span className="text-[10px] text-indigo-400 font-mono">
+                                                            Continue {formatTime(seconds)}
+                                                        </span>
+                                                    );
+                                                }
+                                                return null;
+                                            })()}
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    )}
 
                     <div className="bg-gradient-to-b from-indigo-900/20 to-transparent p-6 rounded-2xl border border-indigo-500/20">
                          <h3 className="font-bold text-indigo-300 text-sm mb-2">Did you know?</h3>

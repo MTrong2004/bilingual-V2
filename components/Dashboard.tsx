@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useRef, useState, useEffect, useMemo } from 'react';
 import { ProcessedData } from '../types';
 import VideoPlayer, { VideoPlayerRef } from './VideoPlayer';
 import NotesPanel from './NotesPanel';
@@ -42,6 +42,62 @@ const Dashboard: React.FC<DashboardProps> = ({ file, data, onBack, title }) => {
 
   const videoUrl = typeof file === 'string' ? file : URL.createObjectURL(file);
 
+  const userId = useMemo(() => {
+    try {
+      const raw = localStorage.getItem('user_profile');
+      if (!raw) return null;
+      const u = JSON.parse(raw);
+      return u.sub || u.id || null;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const progressKey = useMemo(() => {
+    const name = title || (typeof file === 'string' ? (file.split('/').pop() || 'video') : (file as File).name);
+    return `watch_progress:${userId || 'anon'}:${name}`;
+  }, [userId, title, file]);
+
+  const videoIdKey = useMemo(() => {
+    const name = title || (typeof file === 'string' ? (file.split('/').pop() || 'video') : (file as File).name);
+    return `video_id_map:${userId || 'anon'}:${name}`;
+  }, [userId, title, file]);
+
+  const [initialSeek, setInitialSeek] = useState<number>(0);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(progressKey);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (typeof parsed?.seconds === 'number' && parsed.seconds > 1) {
+        setInitialSeek(parsed.seconds);
+      }
+    } catch {}
+  }, [progressKey]);
+
+  const lastSavedRef = useRef<number>(0);
+  const lastDurationRef = useRef<number>(0);
+
+  const persistProgress = async (seconds: number) => {
+    try {
+      localStorage.setItem(progressKey, JSON.stringify({ seconds, updatedAt: Date.now() }));
+    } catch {}
+
+    // Best-effort DB sync if we have a known videoId
+    try {
+      const videoId = localStorage.getItem(videoIdKey);
+      if (!videoId) return;
+      const { updateVideoProgress } = await import('../services/databaseService');
+      await updateVideoProgress(videoId, {
+        progressSeconds: seconds,
+        durationSeconds: lastDurationRef.current > 0 ? lastDurationRef.current : undefined,
+        durationLabel: undefined,
+        lastWatchedAt: new Date().toISOString(),
+      });
+    } catch {}
+  };
+
   // Dubbing & Merge State
   const [isProcessing, setIsProcessing] = useState(false);
   const [progressText, setProgressText] = useState('');
@@ -52,7 +108,7 @@ const Dashboard: React.FC<DashboardProps> = ({ file, data, onBack, title }) => {
 
   const handleNoteClick = (timestampStr: string) => {
     const seconds = parseTime(timestampStr);
-    videoRef.current?.seekTo(seconds);
+    videoRef.current?.seekTo(seconds, true);
   };
 
   const handleTranscriptClick = async (text: string, id: string, lang: string) => {
@@ -514,6 +570,15 @@ const Dashboard: React.FC<DashboardProps> = ({ file, data, onBack, title }) => {
             ref={videoRef} 
             src={videoUrl} 
             subtitles={data.subtitles} 
+            initialTimeSeconds={initialSeek}
+            onDuration={(d) => { lastDurationRef.current = d; }}
+            onTimeUpdate={(t) => {
+              // throttle save to every ~3 seconds
+              const now = Date.now();
+              if (now - lastSavedRef.current < 3000) return;
+              lastSavedRef.current = now;
+              persistProgress(t);
+            }}
           />
           
           <div className="bg-white rounded-xl p-4 shadow-sm border border-gray-200">

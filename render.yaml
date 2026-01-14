@@ -1,0 +1,16 @@
+# Render.com Configuration
+# Deploy backend API với file này
+
+services:
+  - type: web
+    name: bilingualflow-api
+    env: node
+    buildCommand: npm install
+    startCommand: node server.cjs
+    envVars:
+      - key: MONGODB_URI
+        sync: false  # Set manually in Render dashboard
+      - key: PORT
+        value: 10000
+      - key: NODE_ENV
+        value: production

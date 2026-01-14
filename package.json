@@ -9,7 +9,10 @@
     "dev:server": "node server.cjs",
     "start": "node server.cjs",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "setup-env": "node setup-env.js",
+    "test-db": "node test-db-connection.cjs",
+    "check": "node check-status.cjs"
   },
   "dependencies": {
     "@ffmpeg/ffmpeg": "^0.12.15",
@@ -22,6 +25,7 @@
     "express": "^5.2.1",
     "jwt-decode": "^4.0.0",
     "lucide-react": "^0.562.0",
+    "mongodb": "^6.21.0",
     "react": "^19.2.3",
     "react-dom": "^19.2.3",
     "three": "^0.160.0",

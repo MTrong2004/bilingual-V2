@@ -23,10 +23,12 @@ interface VideoPlayerProps {
   src: string;
   subtitles: Subtitle[];
   onTimeUpdate?: (time: number) => void;
+  onDuration?: (durationSeconds: number) => void;
+  initialTimeSeconds?: number;
 }
 
 export interface VideoPlayerRef {
-  seekTo: (seconds: number) => void;
+  seekTo: (seconds: number, autoplay?: boolean) => void;
   playAudioManual: (text: string, lang?: string) => void;
 }
 
@@ -196,15 +198,27 @@ const VideoPlayer = forwardRef<VideoPlayerRef, VideoPlayerProps>(({ src, subtitl
   };
 
   useImperativeHandle(ref, () => ({
-    seekTo: (seconds: number) => {
+    seekTo: (seconds: number, autoplay: boolean = true) => {
       if (videoRef.current) {
         videoRef.current.currentTime = seconds;
-        videoRef.current.play();
+        if (autoplay) videoRef.current.play();
         stopAllAudio();
       }
     },
     playAudioManual: (text: string, lang: string = 'vi-VN') => speakText(text, true, lang)
   }));
+
+  // Apply initial time once we have metadata loaded
+  useEffect(() => {
+    if (!videoRef.current) return;
+    if (typeof initialTimeSeconds !== 'number' || initialTimeSeconds <= 0) return;
+    // Only set if we are at start to avoid fighting user seeking
+    if (videoRef.current.currentTime < 0.5) {
+      videoRef.current.currentTime = initialTimeSeconds;
+      setCurrentTime(initialTimeSeconds);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [src]);
 
   // --- PLAYER CONTROLS LOGIC ---
   const togglePlay = () => {
@@ -420,7 +434,11 @@ const VideoPlayer = forwardRef<VideoPlayerRef, VideoPlayerProps>(({ src, subtitl
         className={`w-full ${isFullscreen ? 'h-screen object-contain' : 'aspect-video'}`}
         onClick={togglePlay}
         onTimeUpdate={handleTimeUpdate}
-        onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
+        onLoadedMetadata={(e) => {
+          const d = e.currentTarget.duration;
+          setDuration(d);
+          if (onDuration && !isNaN(d) && isFinite(d) && d > 0) onDuration(d);
+        }}
         onPlay={() => setIsPlaying(true)}
         onPause={() => setIsPlaying(false)}
       />

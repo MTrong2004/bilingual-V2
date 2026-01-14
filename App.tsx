@@ -6,6 +6,7 @@ import ProcessingQueue from './components/ProcessingQueue';
 import { AppState, ProcessedData, ProcessingOptions, BackgroundJob } from './types';
 import { processMediaWithGemini, getApiKey } from './services/geminiService';
 import { saveToCache, getFromCache as checkCache, getFromCacheByFilename } from './services/cacheService';
+import { saveUser, saveVideoTranslation } from './services/databaseService';
 import { Sparkles } from 'lucide-react';
 
 import CourseLibrary from './components/CourseLibrary';
@@ -19,6 +20,62 @@ import { jwtDecode } from "jwt-decode";
 const GOOGLE_CLIENT_ID = "36938325838-v90hii9uvnt433n3tba7p85ae6s2mc0d.apps.googleusercontent.com"; // User must replace this!
 
 const App: React.FC = () => {
+  // Format duration seconds to HH:MM:SS or MM:SS
+  const formatDuration = (seconds: number): string => {
+      const hrs = Math.floor(seconds / 3600);
+      const mins = Math.floor((seconds % 3600) / 60);
+      const secs = Math.floor(seconds % 60);
+      if (hrs > 0) {
+          return `${hrs.toString().padStart(2, '0')}:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+      }
+      return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+  };
+
+  // Compute duration from File or URL using HTMLVideoElement metadata
+  const computeDuration = async (source: File | string): Promise<{ seconds: number, label: string } | null> => {
+      return new Promise((resolve) => {
+          try {
+              const video = document.createElement('video');
+              video.preload = 'metadata';
+              video.crossOrigin = 'anonymous';
+              const cleanup = () => {
+                  video.src && URL.revokeObjectURL(video.src);
+              };
+
+              const onLoaded = () => {
+                  const duration = video.duration;
+                  if (!isNaN(duration) && isFinite(duration) && duration > 0) {
+                      const seconds = Math.round(duration);
+                      const label = formatDuration(seconds);
+                      cleanup();
+                      resolve({ seconds, label });
+                  } else {
+                      cleanup();
+                      resolve(null);
+                  }
+              };
+
+              const onError = () => {
+                  cleanup();
+                  resolve(null);
+              };
+
+              video.onloadedmetadata = onLoaded;
+              video.onerror = onError;
+
+              if (typeof source === 'string') {
+                  video.src = source;
+              } else {
+                  const objectUrl = URL.createObjectURL(source);
+                  video.src = objectUrl;
+              }
+          } catch (e) {
+              console.warn('Failed to compute duration', e);
+              resolve(null);
+          }
+      });
+  };
+
   // New State: Show Landing Page initially - Check localStorage
   const [showLanding, setShowLanding] = useState(() => !localStorage.getItem('started_flow'));
   const [userProfile, setUserProfile] = useState<any>(() => {
@@ -30,13 +87,29 @@ const App: React.FC = () => {
   const [showSettings, setShowSettings] = useState(false);
   const [customUploadMode, setCustomUploadMode] = useState(false); 
 
-  const handleLoginSuccess = (credentialResponse: any) => {
+  const handleLoginSuccess = async (credentialResponse: any) => {
       try {
           const decoded = jwtDecode(credentialResponse.credential);
           console.log("Login Success:", decoded);
           setUserProfile(decoded);
           localStorage.setItem('user_profile', JSON.stringify(decoded));
           localStorage.setItem('started_flow', 'true');
+          
+          // Save user to database (fix: ensure all required fields, prevent errors if missing)
+          // jwtDecode returns unknown-ish payload; validate and narrow before use
+          const sub = (decoded as any)?.sub;
+          const email = (decoded as any)?.email;
+          const name = (decoded as any)?.name;
+          const picture = (decoded as any)?.picture;
+          if (typeof sub === 'string' && typeof email === 'string' && typeof name === 'string') {
+              await saveUser({
+                  id: sub,
+                  email,
+                  name,
+                  picture: typeof picture === 'string' ? picture : undefined,
+              });
+          }
+          
           setShowLanding(false);
       } catch (e) {
           console.error("Login verification failed", e);
@@ -156,8 +229,37 @@ const App: React.FC = () => {
             controller.signal
         );
 
-        // 3. Save
+        // 3. Save to local cache
         await saveToCache(file, data);
+        
+        // 4. Save to database (if user is logged in)
+        const fileName = typeof file === 'string'
+            ? (file as string).split('/').pop() || 'video'
+            : file.name;
+        const fileUrl = typeof file === 'string' ? file : null;
+        const fileSize = typeof file === 'string' ? null : file.size;
+        const title = job.filename || fileName;
+        const durationInfo = await computeDuration(file);
+        
+        const saved = await saveVideoTranslation(
+            fileName,
+            fileUrl,
+            fileSize,
+            title,
+            data,
+            { seconds: durationInfo?.seconds ?? null, label: durationInfo?.label ?? null }
+        );
+
+        // Store videoId mapping for resume/progress updates
+        try {
+            const rawUser = localStorage.getItem('user_profile');
+            const user = rawUser ? JSON.parse(rawUser) : null;
+            const userId = user?.sub || user?.id || 'anon';
+            if (saved?.id) {
+                localStorage.setItem(`video_id_map:${userId}:${title}`, saved.id);
+            }
+        } catch {}
+        
         updateJob(job.id, { status: 'completed', progress: 100, result: data });
 
       } catch (err: any) {
@@ -211,13 +313,37 @@ const App: React.FC = () => {
       setAppState(AppState.DASHBOARD);
   };
 
-  const handleStartProcessing = (file: File | string, options: ProcessingOptions, cachedData?: ProcessedData) => {
+  const handleStartProcessing = async (file: File | string, options: ProcessingOptions, cachedData?: ProcessedData) => {
       // 0. If cached data provided by FileUpload (Fast Path), skip queue
       if (cachedData) {
           setCurrentFile(file);
           setProcessedData(cachedData);
           let name = typeof file === 'string' ? file.split('/').pop() || 'video' : file.name;
           setCurrentLessonTitle(name);
+          
+          // Save to database if user is logged in
+          const fileUrl = typeof file === 'string' ? file : null;
+          const fileSize = typeof file === 'string' ? null : (file as File).size;
+          const durationInfo = await computeDuration(file);
+          const saved = await saveVideoTranslation(
+              name,
+              fileUrl,
+              fileSize,
+              name,
+              cachedData,
+              { seconds: durationInfo?.seconds ?? null, label: durationInfo?.label ?? null }
+          );
+
+          // Store videoId mapping for resume/progress updates
+          try {
+              const rawUser = localStorage.getItem('user_profile');
+              const user = rawUser ? JSON.parse(rawUser) : null;
+              const userId = user?.sub || user?.id || 'anon';
+              if (saved?.id) {
+                  localStorage.setItem(`video_id_map:${userId}:${name}`, saved.id);
+              }
+          } catch {}
+          
           setAppState(AppState.DASHBOARD);
           return;
       }
